@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shopify-order-doctor"
+version = "1.0.0"
+description = "Offline auditor for a Shopify orders CSV export: total and line-sum mismatches, refunds over total, paid orders stuck unfulfilled, status and date contradictions, incomplete shipping addresses, suspect duplicate orders and bad data"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+
+[project.scripts]
+shopify-order-doctor = "shopify_order_doctor:main_entry"
+
+[tool.setuptools]
+py-modules = ["shopify_order_doctor"]
