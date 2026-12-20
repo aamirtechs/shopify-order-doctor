@@ -82,6 +82,7 @@ python3 shopify_order_doctor.py orders.csv --diff last-week.csv --json
 | `--stale-days N` | `3` | Paid unfulfilled and partial fulfillment age limit |
 | `--pending-days N` | `7` | Pending and authorized age limit |
 | `--tolerance X` | `0.02` | Money comparison tolerance |
+| `--high-value X` | off | Warn on unfulfilled, non-cancelled orders with Total at or above X in the order currency (no conversion) |
 | `--verbose` | off | Show every finding, not just examples |
 | `--max-examples N` | `3` | Example findings per check code in text mode |
 | `--out FILE` | stdout | Write the report to a file |
@@ -146,6 +147,12 @@ Warnings:
   same creation date under different order names, the
   double-checkout pattern.
 * `test_order`: tagged test, exclude from revenue.
+* `high_value_unfulfilled` (only with `--high-value X`):
+  an unfulfilled, non-cancelled order whose Total is
+  at or above X in its own currency. The warning names
+  the amount and currency so the expensive pile gets
+  worked first. Fulfilled and cancelled orders never
+  warn.
 
 The report also prints financial and fulfillment
 status counts, order totals grouped by currency
@@ -297,6 +304,11 @@ exit 1 under `--strict`.
   as changes; an unparseable Total compares as its raw
   text. The old file is grouped with the same rules as
   the new one, but its own findings are not reported.
+* `--high-value X` compares the order Total against X
+  within the order currency only and never converts.
+  Exactly at X warns; below X does not. Blank
+  Fulfillment Status counts as unfulfilled, matching
+  the convention above.
 
 ## Development
 
@@ -304,10 +316,11 @@ exit 1 under `--strict`.
 python3 -m unittest discover -s tests -v
 ```
 
-119 tests, standard library only, covering money and
+132 tests, standard library only, covering money and
 date parsing, total and line-sum boundaries, status
-and date contradictions, age-limit boundaries, line
-grouping, duplicate detection, diff added / removed /
+and date contradictions, age-limit boundaries,
+high-value threshold boundaries, line grouping,
+duplicate detection, diff added / removed /
 changed / unchanged cases, and the CLI exit codes,
 JSON, CSV and `--out` paths.
 
