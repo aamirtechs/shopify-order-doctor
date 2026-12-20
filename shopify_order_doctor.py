@@ -11,6 +11,7 @@ accounting, a 3PL handover or a support queue review.
 import argparse
 import csv
 import json
+import math
 import re
 import sys
 from collections import Counter, defaultdict
@@ -180,6 +181,15 @@ def audit(rows, headers, opts):
 
     as_of = opts["as_of"]
     tolerance = Decimal(str(opts["tolerance"]))
+    raw_high_value = opts.get("high_value")
+    high_value = None
+    if raw_high_value is not None:
+        try:
+            candidate = Decimal(str(raw_high_value))
+        except InvalidOperation:
+            candidate = None
+        if candidate is not None and candidate.is_finite():
+            high_value = candidate
     suspect_keys = defaultdict(list)
 
     for order in orders:
@@ -380,6 +390,19 @@ def audit(rows, headers, opts):
                     % as_of.isoformat(),
                     "Check the audit date and the order timezone.")
 
+        # High-value unfulfilled orders, only when --high-value is set.
+        # The threshold is compared against the order Total within the
+        # order currency; amounts are never converted between currencies.
+        if high_value is not None and ful in ("unfulfilled", "") \
+                and not cancelled_at and total is not None \
+                and total >= high_value:
+            add("warning", "high_value_unfulfilled", row, name,
+                "Unfulfilled order total %s %s is at or above the "
+                "high-value threshold %s"
+                % (money_str(total), currency or "(none)",
+                   money_str(high_value)),
+                "Work this expensive order first: ship it, or message "
+                "the customer with a date.")
         # Shipping address completeness for orders that must ship.
         needs_shipping = any(
             (ln.get("line_requires_shipping") or "").strip().lower()
@@ -680,6 +703,10 @@ def build_parser():
                    help="pending or authorized age limit (default 7)")
     p.add_argument("--tolerance", type=float, default=0.02,
                    help="money comparison tolerance (default 0.02)")
+    p.add_argument("--high-value", type=float, default=None, metavar="X",
+                   help="warn on unfulfilled, non-cancelled orders with "
+                        "Total at or above X in the order currency "
+                        "(default off)")
     p.add_argument("--verbose", action="store_true",
                    help="show every finding, not just examples")
     p.add_argument("--max-examples", type=int, default=3)
@@ -694,6 +721,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.stale_days < 0 or args.pending_days < 0:
         parser.error("--stale-days and --pending-days must be >= 0")
+    if args.high_value is not None and \
+            (args.high_value < 0 or not math.isfinite(args.high_value)):
+        parser.error("--high-value must be a finite number >= 0")
     fmt = "json" if args.json else args.format
     try:
         rows, header = load_rows(args.csv_file)
@@ -702,7 +732,8 @@ def main(argv=None):
         return 2
     opts = {"as_of": args.as_of, "stale_days": args.stale_days,
             "pending_days": args.pending_days,
-            "tolerance": args.tolerance, "verbose": args.verbose,
+            "tolerance": args.tolerance,
+            "high_value": args.high_value, "verbose": args.verbose,
             "max_examples": max(args.max_examples, 0)}
     orders, findings = audit(rows, header, opts)
     summary = summarize(orders, findings, rows)

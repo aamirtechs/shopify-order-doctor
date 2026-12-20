@@ -40,8 +40,8 @@ BASE = {
 }
 
 OPTS = {"as_of": date(2026, 12, 12), "stale_days": 3,
-        "pending_days": 7, "tolerance": 0.02, "verbose": True,
-        "max_examples": 3}
+        "pending_days": 7, "tolerance": 0.02, "high_value": None,
+        "verbose": True, "max_examples": 3}
 
 
 def codes_for(rows, opts=None):
@@ -65,6 +65,24 @@ def one(**over):
     row = dict(BASE)
     row.update(over)
     return codes_for([row])[0]
+
+
+def total_row(total, **over):
+    # Unfulfilled row whose Total, Subtotal and line sum all agree:
+    # Shipping 5.00 + Taxes 2.00, quantity 2.
+    total_dec = Decimal(total)
+    subtotal = total_dec - Decimal("7.00")
+    row = dict(BASE)
+    row.update({
+        "Subtotal": format(subtotal, "f"),
+        "Total": total,
+        "Lineitem price": format(subtotal / 2, "f"),
+        "Fulfillment Status": "unfulfilled",
+        "Fulfilled at": "",
+        "Lineitem fulfillment status": "unfulfilled",
+    })
+    row.update(over)
+    return row
 
 
 class TestParsing(unittest.TestCase):
@@ -318,6 +336,75 @@ class TestAgeChecks(unittest.TestCase):
         self.assertNotIn("paid_unfulfilled_stale", codes)
 
 
+class TestHighValue(unittest.TestCase):
+    def hv(self, row, threshold=500):
+        opts = dict(OPTS, high_value=threshold)
+        return codes_for([row], opts)
+
+    def test_above_threshold_warns(self):
+        codes, findings, _ = self.hv(total_row("600.00"))
+        self.assertIn("high_value_unfulfilled", codes)
+        finding = [f for f in findings
+                   if f.code == "high_value_unfulfilled"][0]
+        self.assertEqual(finding.severity, "warning")
+        self.assertIn("600.00", finding.message)
+        self.assertIn("USD", finding.message)
+
+    def test_below_threshold_no_warn(self):
+        codes, _, _ = self.hv(total_row("400.00"))
+        self.assertNotIn("high_value_unfulfilled", codes)
+
+    def test_exactly_at_threshold_warns(self):
+        codes, _, _ = self.hv(total_row("500.00"))
+        self.assertIn("high_value_unfulfilled", codes)
+
+    def test_just_below_threshold_no_warn(self):
+        codes, _, _ = self.hv(total_row("499.99"))
+        self.assertNotIn("high_value_unfulfilled", codes)
+
+    def test_fulfilled_never_warns(self):
+        row = total_row("600.00",
+                        **{"Fulfillment Status": "fulfilled",
+                           "Fulfilled at": "2026-12-11 15:00:00 +0000",
+                           "Lineitem fulfillment status": "fulfilled"})
+        codes, _, _ = self.hv(row)
+        self.assertNotIn("high_value_unfulfilled", codes)
+
+    def test_cancelled_never_warns(self):
+        row = total_row("600.00",
+                        **{"Cancelled at": "2026-12-12 10:00:00 +0000",
+                           "Refunded Amount": "600.00"})
+        codes, _, _ = self.hv(row)
+        self.assertNotIn("high_value_unfulfilled", codes)
+
+    def test_partial_does_not_warn(self):
+        row = total_row("600.00",
+                        **{"Fulfillment Status": "partial",
+                           "Lineitem fulfillment status": "partial"})
+        codes, _, _ = self.hv(row)
+        self.assertNotIn("high_value_unfulfilled", codes)
+
+    def test_without_flag_no_warn(self):
+        codes, _, _ = codes_for([total_row("600.00")])
+        self.assertNotIn("high_value_unfulfilled", codes)
+        codes, _, _ = self.hv(total_row("600.00"), threshold=None)
+        self.assertNotIn("high_value_unfulfilled", codes)
+
+    def test_blank_fulfillment_counts_as_unfulfilled(self):
+        row = total_row("600.00",
+                        **{"Fulfillment Status": "",
+                           "Lineitem fulfillment status": ""})
+        codes, _, _ = self.hv(row)
+        self.assertIn("high_value_unfulfilled", codes)
+
+    def test_other_currency_compared_without_conversion(self):
+        codes, findings, _ = self.hv(total_row("600.00", Currency="EUR"))
+        self.assertIn("high_value_unfulfilled", codes)
+        finding = [f for f in findings
+                   if f.code == "high_value_unfulfilled"][0]
+        self.assertIn("EUR", finding.message)
+
+
 class TestLinesAndGrouping(unittest.TestCase):
     def test_missing_line_name(self):
         self.assertIn("missing_line_name",
@@ -544,6 +631,25 @@ class TestCli(unittest.TestCase):
         code, text = self.run_cli(rows, ["--json"])
         data = json.loads(text)
         self.assertGreaterEqual(data["summary"]["health_score"], 0)
+
+    def test_high_value_cli_warns(self):
+        code, text = self.run_cli([total_row("600.00")],
+                                  ["--high-value", "500", "--json"])
+        data = json.loads(text)
+        codes = [f["code"] for f in data["findings"]]
+        self.assertIn("high_value_unfulfilled", codes)
+        self.assertEqual(code, 0)
+
+    def test_high_value_cli_off_by_default(self):
+        code, text = self.run_cli([total_row("600.00")])
+        self.assertEqual(code, 0)
+        self.assertNotIn("high_value_unfulfilled", text)
+
+    def test_high_value_negative_rejected(self):
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                sod.main(["orders.csv", "--high-value", "-1"])
+        self.assertEqual(ctx.exception.code, 2)
 
 
 if __name__ == "__main__":

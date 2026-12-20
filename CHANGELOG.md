@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+* Added `--high-value X` (off by default). When set,
+  an unfulfilled, non-cancelled order whose Total is
+  at or above X warns as `high_value_unfulfilled`,
+  naming the amount and currency. The threshold is
+  compared within the order currency only and amounts
+  are never converted. Fulfilled and cancelled orders
+  never warn, and output without the flag is
+  unchanged. Tests cover the boundary at exactly X.
+  101 tests.
+
 ## 1.0.0 - 2026-12-12
 
 Initial release.
