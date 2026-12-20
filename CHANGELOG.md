@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+* `--diff OLD.csv` compares the new export against an
+  older one by order Name: orders added and removed
+  are listed, and shared orders whose Financial
+  Status, Fulfillment Status or Total changed are
+  reported with old and new values. Text output gains
+  a diff section, JSON gains a `diff` block with
+  `old_file`, `added`, `removed`, `changed` (per-field
+  `old` / `new`) and `unchanged`, and CSV gains
+  `diff_added`, `diff_removed` and `diff_changed`
+  rows. The normal audit of the new file still runs
+  and still decides the exit code; running without
+  `--diff` is unchanged.
+
 ## 1.0.0 - 2026-12-12
 
 Initial release.
