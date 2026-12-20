@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+* Report: fulfillment lag statistics. For orders with
+  both Created at and Fulfilled at, the report shows
+  the median and 90th percentile lag in hours plus the
+  slowest five orders, in text and in the JSON
+  `fulfillment_lag_hours` block. Orders missing either
+  date are excluded and counted separately, never
+  treated as zero.
+
 ## 1.0.0 - 2026-12-12
 
 Initial release.
