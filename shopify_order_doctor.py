@@ -54,13 +54,19 @@ FIELD_HEADERS = {
     "shipping_city": ["shipping city"],
     "shipping_zip": ["shipping zip", "shipping postal code"],
     "shipping_country": ["shipping country"],
-    "line_qty": ["lineitem quantity"],
-    "line_name": ["lineitem name"],
-    "line_price": ["lineitem price"],
-    "line_sku": ["lineitem sku"],
-    "line_requires_shipping": ["lineitem requires shipping"],
-    "line_fulfillment": ["lineitem fulfillment status"],
+    "line_qty": ["lineitem quantity", "line: quantity"],
+    "line_name": ["lineitem name", "line: title"],
+    "line_price": ["lineitem price", "line: price"],
+    "line_sku": ["lineitem sku", "line: sku"],
+    "line_requires_shipping": ["lineitem requires shipping",
+                               "line: requires shipping"],
+    "line_fulfillment": ["lineitem fulfillment status",
+                         "line: fulfillment status"],
+    "line_type": ["line: type"],
 }
+# Matrixify line types that are not pickable products: shipping charges
+# and discounts are excluded from line checks and the line sum.
+NON_PRODUCT_LINE_TYPES = {"shipping", "discount"}
 REQUIRED_FIELDS = ["name", "financial_status", "fulfillment_status",
                    "total", "created_at"]
 MONEY_FIELDS = ["subtotal", "shipping", "taxes", "total",
@@ -176,7 +182,9 @@ def audit(rows, headers, opts):
             continue
         if (r.get("line_name") or "").strip() or \
                 (r.get("line_qty") or "").strip():
-            current["lines"].append(r)
+            line_type = (r.get("line_type") or "").strip().lower()
+            if line_type not in NON_PRODUCT_LINE_TYPES:
+                current["lines"].append(r)
 
     as_of = opts["as_of"]
     tolerance = Decimal(str(opts["tolerance"]))
