@@ -84,6 +84,14 @@ or above the fail level, 2 file or usage error
 Fulfillment Status, Total or Created at columns, so
 the file is not a Shopify orders export).
 
+Matrixify order exports are accepted without renaming
+columns: `Line: Type`, `Line: Title`, `Line: Quantity`,
+`Line: Price`, `Line: SKU`, `Line: Requires Shipping`
+and `Line: Fulfillment Status` map to the line item
+columns. Shipping and discount lines are not pickable
+items, so they are skipped by the line checks and the
+line sum.
+
 ## What it checks
 
 Errors:
@@ -283,11 +291,12 @@ exit 1 under `--strict`.
 python3 -m unittest discover -s tests -v
 ```
 
-88 tests, standard library only, covering money and
+93 tests, standard library only, covering money and
 date parsing, total and line-sum boundaries, status
 and date contradictions, age-limit boundaries, line
-grouping, duplicate detection, and the CLI exit
-codes, JSON, CSV and `--out` paths.
+grouping, duplicate detection, Matrixify aliases and
+skipped line types, and the CLI exit codes, JSON, CSV
+and `--out` paths.
 
 ## License
 
