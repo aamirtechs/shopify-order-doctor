@@ -188,6 +188,11 @@ Order totals by currency (never summed across):
   GBP             85.00  (1 orders)
   US              25.00  (1 orders)
   USD            127.38  (4 orders)
+Fulfillment lag (hours, Created to Fulfilled):
+  median -8.50  p90 3.10  (2 orders)
+  slowest #1006        6.00 hours
+  slowest #1004        -23.00 hours
+  excluded (missing a date): 5
 
 Top fixes:
   paid_unfulfilled_stale x1
@@ -299,7 +304,7 @@ exit 1 under `--strict`.
 python3 -m unittest discover -s tests -v
 ```
 
-107 tests, standard library only, covering money and
+119 tests, standard library only, covering money and
 date parsing, total and line-sum boundaries, status
 and date contradictions, age-limit boundaries, line
 grouping, duplicate detection, diff added / removed /

@@ -14,6 +14,14 @@
   rows. The normal audit of the new file still runs
   and still decides the exit code; running without
   `--diff` is unchanged.
+* Report: fulfillment lag statistics. For orders with
+  both Created at and Fulfilled at, the report shows
+  the median and 90th percentile lag in hours plus the
+  slowest five orders, in text and in the JSON
+  `fulfillment_lag_hours` block. Orders missing either
+  date, or with Fulfilled at before Created at
+  (negative lag), are excluded and counted
+  separately, never treated as zero.
 
 ## 1.0.0 - 2026-12-12
 
