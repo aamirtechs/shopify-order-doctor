@@ -524,6 +524,52 @@ def audit(rows, headers, opts):
     return orders, findings
 
 
+def percentile(sorted_vals, pct):
+    """Linear-interpolated percentile of sorted numbers (0-100)."""
+    if not sorted_vals:
+        return None
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    rank = pct / 100 * (len(sorted_vals) - 1)
+    low = int(rank)
+    high = min(low + 1, len(sorted_vals) - 1)
+    frac = rank - low
+    return sorted_vals[low] + (sorted_vals[high] - sorted_vals[low]) * frac
+
+
+def fulfillment_lag_stats(orders):
+    """Order-to-fulfillment lag in hours. Orders missing either
+    Created at or Fulfilled at, or with Fulfilled at before
+    Created at (negative lag), are excluded and counted separately."""
+    lags = []
+    excluded_missing = 0
+    excluded_negative = 0
+    for o in orders:
+        created = parse_datetime(o["first"].get("created_at"))
+        fulfilled = parse_datetime(o["first"].get("fulfilled_at"))
+        if created is None or fulfilled is None:
+            excluded_missing += 1
+            continue
+        hours = (fulfilled - created).total_seconds() / 3600
+        if hours < 0:
+            excluded_negative += 1
+            continue
+        lags.append((round(hours, 2), o["name"]))
+    values = sorted(lag for lag, _ in lags)
+    slowest = sorted(lags, key=lambda t: (-t[0], t[1]))[:5]
+    return {
+        "orders_with_both_dates": len(values),
+        "orders_excluded_missing_dates": excluded_missing,
+        "orders_excluded_negative_lag": excluded_negative,
+        "median": round(percentile(values, 50), 2)
+        if values else None,
+        "p90": round(percentile(values, 90), 2)
+        if values else None,
+        "slowest_orders": [{"order": name, "lag_hours": lag}
+                           for lag, name in slowest],
+    }
+
+
 def summarize(orders, findings, rows):
     errors = [f for f in findings if f.severity == "error"]
     warnings = [f for f in findings if f.severity == "warning"]
@@ -555,6 +601,7 @@ def summarize(orders, findings, rows):
                             sorted(currency_totals.items())},
         "currency_orders": dict(sorted(currency_orders.items())),
         "findings_by_code": dict(by_code.most_common()),
+        "fulfillment_lag_hours": fulfillment_lag_stats(orders),
     }
 
 
@@ -668,6 +715,21 @@ def render_text(summary, findings, opts, diff=None):
         for cur, total in summary["currency_totals"].items():
             lines.append("  %-8s %12s  (%d orders)"
                          % (cur, total, summary["currency_orders"][cur]))
+    lag = summary["fulfillment_lag_hours"]
+    lines.append("Fulfillment lag (hours, Created to Fulfilled):")
+    if lag["orders_with_both_dates"]:
+        lines.append("  median %.2f  p90 %.2f  (%d orders)"
+                     % (lag["median"], lag["p90"],
+                        lag["orders_with_both_dates"]))
+        for entry in lag["slowest_orders"]:
+            lines.append("  slowest %-12s %.2f hours"
+                         % (entry["order"], entry["lag_hours"]))
+    else:
+        lines.append("  no orders have both dates")
+    lines.append("  excluded (missing a date): %d"
+                 % lag["orders_excluded_missing_dates"])
+    lines.append("  excluded (negative lag): %d"
+                 % lag["orders_excluded_negative_lag"])
     if findings:
         lines.append("")
         lines.append("Top fixes:")

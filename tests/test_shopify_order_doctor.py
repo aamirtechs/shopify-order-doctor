@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -789,6 +789,166 @@ class TestDiffCli(unittest.TestCase):
         self.assertIn("Added (7):", text)
         self.assertIn("Removed (2): #2001, #2002", text)
         self.assertIn("Changed (0):", text)
+
+
+class TestFulfillmentLag(unittest.TestCase):
+    def lag_row(self, name, created_hours, fulfilled_hours, **over):
+        row = dict(BASE, Name=name)
+        created = datetime(2026, 12, 1, tzinfo=timezone.utc) + timedelta(hours=created_hours)
+        fulfilled = datetime(2026, 12, 1, tzinfo=timezone.utc) + timedelta(hours=fulfilled_hours)
+        row["Created at"] = created.strftime("%Y-%m-%d %H:%M:%S +0000")
+        row["Fulfilled at"] = fulfilled.strftime("%Y-%m-%d %H:%M:%S +0000")
+        row.update(over)
+        return row
+
+    def stats_for(self, rows):
+        records = []
+        for i, row in enumerate(rows, start=2):
+            rec = {"_row": i}
+            for col in COLS:
+                for field, spellings in sod.FIELD_HEADERS.items():
+                    if col.lower() in spellings:
+                        rec[field] = row.get(col, "")
+                        break
+            records.append(rec)
+        orders, findings = sod.audit(records, COLS, OPTS)
+        return sod.summarize(orders, findings,
+                             records)["fulfillment_lag_hours"]
+
+    def test_known_lags_exact_median_and_p90(self):
+        rows = [self.lag_row("#%d" % i, 0, lag)
+                for i, lag in enumerate([1, 2, 3, 4, 10], start=1)]
+        stats = self.stats_for(rows)
+        self.assertEqual(stats["median"], 3.0)
+        self.assertEqual(stats["p90"], 7.6)
+        self.assertEqual(stats["orders_with_both_dates"], 5)
+        self.assertEqual(stats["orders_excluded_missing_dates"], 0)
+
+    def test_even_count_median(self):
+        rows = [self.lag_row("#%d" % i, 0, lag)
+                for i, lag in enumerate([1, 2, 3, 10], start=1)]
+        stats = self.stats_for(rows)
+        self.assertEqual(stats["median"], 2.5)
+        self.assertEqual(stats["p90"], 7.9)
+
+    def test_odd_count_median(self):
+        rows = [self.lag_row("#%d" % i, 0, lag)
+                for i, lag in enumerate([5, 1, 9], start=1)]
+        stats = self.stats_for(rows)
+        self.assertEqual(stats["median"], 5.0)
+        self.assertEqual(stats["p90"], 8.2)
+
+    def test_empty_case(self):
+        stats = self.stats_for([])
+        self.assertIsNone(stats["median"])
+        self.assertIsNone(stats["p90"])
+        self.assertEqual(stats["orders_with_both_dates"], 0)
+        self.assertEqual(stats["orders_excluded_missing_dates"], 0)
+        self.assertEqual(stats["slowest_orders"], [])
+
+    def test_missing_fulfilled_at_excluded_not_zero(self):
+        rows = [self.lag_row("#1", 0, 4),
+                dict(BASE, Name="#2", **{"Fulfilled at": ""})]
+        stats = self.stats_for(rows)
+        self.assertEqual(stats["median"], 4.0)
+        self.assertEqual(stats["orders_with_both_dates"], 1)
+        self.assertEqual(stats["orders_excluded_missing_dates"], 1)
+        self.assertEqual(len(stats["slowest_orders"]), 1)
+
+    def test_missing_created_at_excluded(self):
+        row = self.lag_row("#1", 0, 4, **{"Created at": ""})
+        stats = self.stats_for([row])
+        self.assertEqual(stats["orders_excluded_missing_dates"], 1)
+        self.assertIsNone(stats["median"])
+
+    def test_slowest_five_limited_and_ordered(self):
+        rows = [self.lag_row("#%d" % i, 0, i * 10)
+                for i in range(1, 8)]
+        stats = self.stats_for(rows)
+        slowest = stats["slowest_orders"]
+        self.assertEqual(len(slowest), 5)
+        self.assertEqual(slowest[0]["order"], "#7")
+        self.assertEqual(slowest[0]["lag_hours"], 70.0)
+        self.assertEqual([s["lag_hours"] for s in slowest],
+                         [70.0, 60.0, 50.0, 40.0, 30.0])
+
+    def test_json_block(self):
+        rows = [self.lag_row("#1", 0, 4)]
+        records = []
+        for i, row in enumerate(rows, start=2):
+            rec = {"_row": i}
+            for col in COLS:
+                for field, spellings in sod.FIELD_HEADERS.items():
+                    if col.lower() in spellings:
+                        rec[field] = row.get(col, "")
+                        break
+            records.append(rec)
+        orders, findings = sod.audit(records, COLS, OPTS)
+        summary = sod.summarize(orders, findings, records)
+        self.assertIn("fulfillment_lag_hours", summary)
+        self.assertEqual(summary["fulfillment_lag_hours"]["median"], 4.0)
+
+    def test_text_render_shows_block(self):
+        rows = [self.lag_row("#1", 0, 4)]
+        records = []
+        for i, row in enumerate(rows, start=2):
+            rec = {"_row": i}
+            for col in COLS:
+                for field, spellings in sod.FIELD_HEADERS.items():
+                    if col.lower() in spellings:
+                        rec[field] = row.get(col, "")
+                        break
+            records.append(rec)
+        orders, findings = sod.audit(records, COLS, OPTS)
+        summary = sod.summarize(orders, findings, records)
+        text = sod.render_text(summary, findings, OPTS)
+        self.assertIn("median 4.00", text)
+        self.assertIn("p90 4.00", text)
+
+    def test_negative_lags_excluded_from_stats_and_counted(self):
+        rows = [
+            self.lag_row("#1", 0, 2),
+            self.lag_row("#2", 0, 4),
+            self.lag_row("#3", 0, 6),
+            self.lag_row("#4", 10, 5),
+            self.lag_row("#5", 4, 1),
+        ]
+        stats = self.stats_for(rows)
+        self.assertEqual(stats["median"], 4.0)
+        self.assertEqual(stats["p90"], 5.6)
+        self.assertEqual(stats["orders_with_both_dates"], 3)
+        self.assertEqual(stats["orders_excluded_missing_dates"], 0)
+        self.assertEqual(stats["orders_excluded_negative_lag"], 2)
+        self.assertEqual([s["order"] for s in stats["slowest_orders"]],
+                         ["#3", "#2", "#1"])
+        records = []
+        for i, row in enumerate(rows, start=2):
+            rec = {"_row": i}
+            for col in COLS:
+                for field, spellings in sod.FIELD_HEADERS.items():
+                    if col.lower() in spellings:
+                        rec[field] = row.get(col, "")
+                        break
+            records.append(rec)
+        orders, findings = sod.audit(records, COLS, OPTS)
+        summary = sod.summarize(orders, findings, records)
+        text = sod.render_text(summary, findings, OPTS)
+        self.assertIn("excluded (negative lag): 2", text)
+
+    def test_only_negative_lags_gives_none_stats(self):
+        stats = self.stats_for([self.lag_row("#1", 5, 2)])
+        self.assertIsNone(stats["median"])
+        self.assertIsNone(stats["p90"])
+        self.assertEqual(stats["orders_with_both_dates"], 0)
+        self.assertEqual(stats["orders_excluded_negative_lag"], 1)
+        self.assertEqual(stats["slowest_orders"], [])
+
+    def test_zero_lag_included(self):
+        stats = self.stats_for([self.lag_row("#1", 4, 4)])
+        self.assertEqual(stats["median"], 0.0)
+        self.assertEqual(stats["p90"], 0.0)
+        self.assertEqual(stats["orders_with_both_dates"], 1)
+        self.assertEqual(stats["orders_excluded_negative_lag"], 0)
 
 
 if __name__ == "__main__":
