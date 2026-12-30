@@ -1106,6 +1106,51 @@ function auditOrders(rows, opts) {
   return { orders: orders, findings: findings };
 }
 
+function percentileOf(sortedVals, pct) {
+  if (!sortedVals.length) return null;
+  if (sortedVals.length === 1) return sortedVals[0];
+  var rank = pct / 100 * (sortedVals.length - 1);
+  var low = Math.floor(rank);
+  var high = Math.min(low + 1, sortedVals.length - 1);
+  var frac = rank - low;
+  return sortedVals[low] + (sortedVals[high] - sortedVals[low]) * frac;
+}
+function fulfillmentLagStats(orders) {
+  var lags = [];
+  var excludedMissing = 0;
+  var excludedNegative = 0;
+  orders.forEach(function (o) {
+    var created = parseDatetime(o.first.created_at || "");
+    var fulfilled = parseDatetime(o.first.fulfilled_at || "");
+    if (created === null || fulfilled === null) {
+      excludedMissing += 1;
+      return;
+    }
+    var hours = Number(fulfilled.us - created.us) / 3600000000;
+    if (hours < 0) {
+      excludedNegative += 1;
+      return;
+    }
+    lags.push([pyRound(hours, 2), o.name]);
+  });
+  var values = lags.map(function (t) { return t[0]; })
+    .sort(function (a, b) { return a - b; });
+  var slowest = lags.slice().sort(function (a, b) {
+    if (b[0] !== a[0]) return b[0] - a[0];
+    return cmpPyStr(a[1], b[1]);
+  }).slice(0, 5);
+  return {
+    orders_with_both_dates: values.length,
+    orders_excluded_missing_dates: excludedMissing,
+    orders_excluded_negative_lag: excludedNegative,
+    median: values.length ? pyFloatRaw(pyRound(percentileOf(values, 50), 2)) : null,
+    p90: values.length ? pyFloatRaw(pyRound(percentileOf(values, 90), 2)) : null,
+    slowest_orders: slowest.map(function (t) {
+      return { order: t[1], lag_hours: pyFloatRaw(t[0]) };
+    })
+  };
+}
+
 function summarizeOrders(orders, findings, rows) {
   var errors = findings.filter(function (f) {
     return f.severity === "error";
@@ -1163,7 +1208,8 @@ function summarizeOrders(orders, findings, rows) {
     financial_status: countBy("financial_status"),
     fulfillment_status: countBy("fulfillment_status"),
     currency_totals: totalsOut, currency_orders: ordersOut,
-    findings_by_code: byCode
+    findings_by_code: byCode,
+    fulfillment_lag_hours: fulfillmentLagStats(orders)
   };
 }
 
@@ -1197,6 +1243,23 @@ function renderTextReport(summary, findings, opts) {
         summary.currency_orders[cur] + " orders)");
     });
   }
+  var lag = summary.fulfillment_lag_hours;
+  lines.push("Fulfillment lag (hours, Created to Fulfilled):");
+  if (lag.orders_with_both_dates) {
+    lines.push("  median " + Number(lag.median.__raw).toFixed(2) + "  p90 " +
+      Number(lag.p90.__raw).toFixed(2) + "  (" + lag.orders_with_both_dates +
+      " orders)");
+    lag.slowest_orders.forEach(function (entry) {
+      lines.push("  slowest " + padRightCp(entry.order, 12) + " " +
+        Number(entry.lag_hours.__raw).toFixed(2) + " hours");
+    });
+  } else {
+    lines.push("  no orders have both dates");
+  }
+  lines.push("  excluded (missing a date): " +
+    lag.orders_excluded_missing_dates);
+  lines.push("  excluded (negative lag): " +
+    lag.orders_excluded_negative_lag);
   if (findings.length) {
     lines.push("");
     lines.push("Top fixes:");
