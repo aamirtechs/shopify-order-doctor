@@ -65,6 +65,12 @@ REQUIRED_FIELDS = ["name", "financial_status", "fulfillment_status",
                    "total", "created_at"]
 MONEY_FIELDS = ["subtotal", "shipping", "taxes", "total",
                 "discount_amount", "refunded_amount"]
+DIFF_FIELDS = ["financial_status", "fulfillment_status", "total"]
+DIFF_FIELD_LABELS = {
+    "financial_status": "Financial Status",
+    "fulfillment_status": "Fulfillment Status",
+    "total": "Total",
+}
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 
@@ -552,7 +558,89 @@ def summarize(orders, findings, rows):
     }
 
 
-def render_text(summary, findings, opts):
+def _orders_by_name(orders):
+    by_name = {}
+    for order in orders:
+        by_name.setdefault(order["name"], order)
+    return by_name
+
+
+def _diff_snapshot(row):
+    snapshot = {}
+    for field in DIFF_FIELDS:
+        raw = (row.get(field) or "").strip()
+        if field == "total":
+            value, err = parse_money(raw)
+            if value is not None and not err:
+                snapshot[field] = (value, money_str(value))
+            else:
+                snapshot[field] = (raw, raw)
+        else:
+            snapshot[field] = (raw.lower(), raw)
+    return snapshot
+
+
+def diff_orders(old_orders, new_orders):
+    """Compare two grouped order lists by Name.
+
+    Added means present in the new export only, removed means
+    present in the old export only. A shared order is changed
+    when Financial Status, Fulfillment Status or Total differs;
+    statuses compare case-insensitively and Total compares as a
+    parsed amount, so 27.0 and 27.00 are the same.
+    """
+    old_by = _orders_by_name(old_orders)
+    new_by = _orders_by_name(new_orders)
+    added = sorted(set(new_by) - set(old_by))
+    removed = sorted(set(old_by) - set(new_by))
+    changed = []
+    unchanged = []
+    for name in sorted(set(old_by) & set(new_by)):
+        old_snap = _diff_snapshot(old_by[name]["first"])
+        new_snap = _diff_snapshot(new_by[name]["first"])
+        changes = {}
+        for field in DIFF_FIELDS:
+            old_key, old_display = old_snap[field]
+            new_key, new_display = new_snap[field]
+            if old_key != new_key:
+                changes[field] = {"old": old_display, "new": new_display}
+        if changes:
+            changed.append({"name": name, "changes": changes})
+        else:
+            unchanged.append(name)
+    return {"added": added, "removed": removed, "changed": changed,
+            "unchanged": unchanged}
+
+
+def _blank_if_empty(value):
+    return value if value else "(blank)"
+
+
+def _render_diff_lines(diff):
+    lines = ["Diff against %s:" % diff.get("old_file", "")]
+
+    def names_line(label, names):
+        suffix = " " + ", ".join(names) if names else ""
+        return "  %s (%d):%s" % (label, len(names), suffix)
+
+    lines.append(names_line("Added", diff["added"]))
+    lines.append(names_line("Removed", diff["removed"]))
+    lines.append("  Changed (%d):" % len(diff["changed"]))
+    for entry in diff["changed"]:
+        parts = []
+        for field in DIFF_FIELDS:
+            if field in entry["changes"]:
+                change = entry["changes"][field]
+                parts.append("%s %s -> %s" % (
+                    DIFF_FIELD_LABELS[field],
+                    _blank_if_empty(change["old"]),
+                    _blank_if_empty(change["new"])))
+        lines.append("    %s: %s" % (entry["name"], "; ".join(parts)))
+    lines.append(names_line("Unchanged", diff["unchanged"]))
+    return lines
+
+
+def render_text(summary, findings, opts, diff=None):
     lines = []
     lines.append("shopify-order-doctor %s" % VERSION)
     lines.append("Rows: %d  Orders: %d  Line items: %d"
@@ -566,6 +654,9 @@ def render_text(summary, findings, opts):
     lines.append("Errors: %d  Warnings: %d"
                  % (summary["errors"], summary["warnings"]))
     lines.append("")
+    if diff is not None:
+        lines.extend(_render_diff_lines(diff))
+        lines.append("")
     lines.append("Financial status:")
     for k, v in summary["financial_status"].items():
         lines.append("  %-20s %d" % (k, v))
@@ -606,7 +697,7 @@ def render_text(summary, findings, opts):
     return "\n".join(lines) + "\n"
 
 
-def render_csv(findings):
+def render_csv(findings, diff=None):
     import io
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -614,6 +705,23 @@ def render_csv(findings):
     for f in findings:
         writer.writerow([f.severity, f.code, f.row, f.order,
                          f.message, f.fix])
+    if diff is not None:
+        for name in diff["added"]:
+            writer.writerow(["info", "diff_added", 0, name,
+                             "Order added in the new export", ""])
+        for name in diff["removed"]:
+            writer.writerow(["info", "diff_removed", 0, name,
+                             "Order removed from the new export", ""])
+        for entry in diff["changed"]:
+            for field in DIFF_FIELDS:
+                if field in entry["changes"]:
+                    change = entry["changes"][field]
+                    writer.writerow(
+                        ["info", "diff_changed", 0, entry["name"],
+                         "%s %s -> %s" % (
+                             DIFF_FIELD_LABELS[field],
+                             _blank_if_empty(change["old"]),
+                             _blank_if_empty(change["new"])), ""])
     return buf.getvalue()
 
 
@@ -666,6 +774,10 @@ def build_parser():
                    default="text")
     p.add_argument("--json", action="store_true",
                    help="shortcut for --format json")
+    p.add_argument("--diff", metavar="OLD_CSV",
+                   help="compare against an older export by order "
+                        "Name: report added, removed and changed "
+                        "orders alongside the normal audit")
     p.add_argument("--check", action="store_true",
                    help="CI gate: exit 1 when any error is found")
     p.add_argument("--strict", action="store_true",
@@ -706,16 +818,27 @@ def main(argv=None):
             "max_examples": max(args.max_examples, 0)}
     orders, findings = audit(rows, header, opts)
     summary = summarize(orders, findings, rows)
+    diff = None
+    if args.diff:
+        try:
+            old_rows, old_header = load_rows(args.diff)
+        except UsageError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 2
+        old_orders, _old_findings = audit(old_rows, old_header, opts)
+        diff = {"old_file": args.diff}
+        diff.update(diff_orders(old_orders, orders))
     if fmt == "json":
-        report = json.dumps(
-            {"tool": "shopify-order-doctor", "version": VERSION,
-             "as_of": args.as_of.isoformat(), "summary": summary,
-             "findings": [f.as_dict() for f in findings]},
-            indent=2) + "\n"
+        payload = {"tool": "shopify-order-doctor", "version": VERSION,
+                   "as_of": args.as_of.isoformat(), "summary": summary}
+        if diff is not None:
+            payload["diff"] = diff
+        payload["findings"] = [f.as_dict() for f in findings]
+        report = json.dumps(payload, indent=2) + "\n"
     elif fmt == "csv":
-        report = render_csv(findings)
+        report = render_csv(findings, diff)
     else:
-        report = render_text(summary, findings, opts)
+        report = render_text(summary, findings, opts, diff)
     if args.out:
         try:
             with open(args.out, "w", encoding="utf-8") as fh:

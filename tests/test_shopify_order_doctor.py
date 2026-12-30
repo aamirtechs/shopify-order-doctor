@@ -546,5 +546,250 @@ class TestCli(unittest.TestCase):
         self.assertGreaterEqual(data["summary"]["health_score"], 0)
 
 
+class TestDiff(unittest.TestCase):
+    def row(self, name="#1", **over):
+        result = dict(BASE)
+        result["Name"] = name
+        result.update(over)
+        return result
+
+    def diff(self, old_rows, new_rows):
+        old_orders = codes_for(old_rows)[2]
+        new_orders = codes_for(new_rows)[2]
+        return sod.diff_orders(old_orders, new_orders)
+
+    def test_added_order(self):
+        result = self.diff([self.row()], [self.row(), self.row("#2")])
+        self.assertEqual(result["added"], ["#2"])
+        self.assertEqual(result["removed"], [])
+        self.assertEqual(result["changed"], [])
+        self.assertEqual(result["unchanged"], ["#1"])
+
+    def test_removed_order(self):
+        result = self.diff([self.row(), self.row("#2")], [self.row()])
+        self.assertEqual(result["added"], [])
+        self.assertEqual(result["removed"], ["#2"])
+        self.assertEqual(result["changed"], [])
+        self.assertEqual(result["unchanged"], ["#1"])
+
+    def test_unchanged_order(self):
+        result = self.diff([self.row()], [self.row()])
+        self.assertEqual(result["added"], [])
+        self.assertEqual(result["removed"], [])
+        self.assertEqual(result["changed"], [])
+        self.assertEqual(result["unchanged"], ["#1"])
+
+    def test_changed_financial_status_reports_old_and_new(self):
+        old = [self.row(**{"Financial Status": "pending", "Paid at": ""})]
+        new = [self.row()]
+        result = self.diff(old, new)
+        self.assertEqual(result["unchanged"], [])
+        self.assertEqual(result["changed"], [
+            {"name": "#1",
+             "changes": {"financial_status": {"old": "pending",
+                                               "new": "paid"}}}])
+
+    def test_changed_fulfillment_status(self):
+        old = [self.row(**{"Fulfillment Status": "unfulfilled",
+                           "Fulfilled at": ""})]
+        new = [self.row()]
+        result = self.diff(old, new)
+        self.assertEqual(result["changed"], [
+            {"name": "#1",
+             "changes": {"fulfillment_status": {"old": "unfulfilled",
+                                                 "new": "fulfilled"}}}])
+
+    def test_changed_blank_fulfillment_status(self):
+        old = [self.row(**{"Fulfillment Status": "",
+                           "Fulfilled at": ""})]
+        new = [self.row()]
+        result = self.diff(old, new)
+        self.assertEqual(result["changed"][0]["changes"]
+                         ["fulfillment_status"],
+                         {"old": "", "new": "fulfilled"})
+
+    def test_changed_total(self):
+        result = self.diff([self.row()], [self.row(Total="28.00")])
+        self.assertEqual(result["changed"], [
+            {"name": "#1",
+             "changes": {"total": {"old": "27.00", "new": "28.00"}}}])
+
+    def test_changed_multiple_fields(self):
+        old = [self.row(**{"Financial Status": "pending", "Paid at": "",
+                           "Fulfillment Status": "unfulfilled",
+                           "Fulfilled at": ""})]
+        new = [self.row(Total="28.00")]
+        result = self.diff(old, new)
+        changes = result["changed"][0]["changes"]
+        self.assertEqual(sorted(changes), ["financial_status",
+                                            "fulfillment_status",
+                                            "total"])
+
+    def test_total_formatting_not_a_change(self):
+        result = self.diff([self.row(Total="27.0")], [self.row()])
+        self.assertEqual(result["changed"], [])
+        self.assertEqual(result["unchanged"], ["#1"])
+
+    def test_status_case_not_a_change(self):
+        old = [self.row(**{"Financial Status": "Paid"})]
+        result = self.diff(old, [self.row()])
+        self.assertEqual(result["changed"], [])
+        self.assertEqual(result["unchanged"], ["#1"])
+
+    def test_multiline_order_counts_once(self):
+        second_line = {c: "" for c in COLS}
+        second_line.update({"Lineitem quantity": "1",
+                            "Lineitem name": "Saucer",
+                            "Lineitem price": "5.00",
+                            "Lineitem sku": "SCR-1",
+                            "Lineitem requires shipping": "true",
+                            "Lineitem fulfillment status": "fulfilled"})
+        new = [self.row(), second_line, self.row("#2")]
+        result = self.diff([self.row()], new)
+        self.assertEqual(result["added"], ["#2"])
+        self.assertEqual(result["unchanged"], ["#1"])
+
+
+class TestDiffCli(unittest.TestCase):
+    def row(self, name="#1", **over):
+        result = dict(BASE)
+        result["Name"] = name
+        result.update(over)
+        return result
+
+    def write_csv(self, rows, paths):
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".csv", delete=False, newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=COLS)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow({c: row.get(c, "") for c in COLS})
+            paths.append(fh.name)
+            return fh.name
+
+    def run_diff_cli(self, new_rows, old_rows, extra=None):
+        paths = []
+        new_path = self.write_csv(new_rows, paths)
+        old_path = self.write_csv(old_rows, paths)
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = sod.main([new_path, "--as-of", "2026-12-12",
+                                 "--diff", old_path] + (extra or []))
+            return code, out.getvalue(), old_path
+        finally:
+            for path in paths:
+                os.unlink(path)
+
+    def test_json_gains_diff_block(self):
+        old = [self.row(**{"Financial Status": "pending", "Paid at": ""}),
+               self.row("#9")]
+        new = [self.row(), self.row("#2")]
+        code, text, old_path = self.run_diff_cli(new, old, ["--json"])
+        data = json.loads(text)
+        self.assertEqual(data["diff"]["old_file"], old_path)
+        self.assertEqual(data["diff"]["added"], ["#2"])
+        self.assertEqual(data["diff"]["removed"], ["#9"])
+        self.assertEqual(data["diff"]["unchanged"], [])
+        self.assertEqual(data["diff"]["changed"], [
+            {"name": "#1",
+             "changes": {"financial_status": {"old": "pending",
+                                               "new": "paid"}}}])
+
+    def test_text_lists_added_removed_changed(self):
+        old = [self.row(**{"Fulfillment Status": "unfulfilled",
+                           "Fulfilled at": ""}),
+               self.row("#9")]
+        new = [self.row(), self.row("#2", Email="b@example.com")]
+        code, text, old_path = self.run_diff_cli(new, old)
+        self.assertEqual(code, 0)
+        self.assertIn("Diff against %s:" % old_path, text)
+        self.assertIn("Added (1): #2", text)
+        self.assertIn("Removed (1): #9", text)
+        self.assertIn("#1: Fulfillment Status unfulfilled -> fulfilled",
+                      text)
+        self.assertIn("Health score: 100/100", text)
+
+    def test_normal_audit_still_runs_with_diff(self):
+        new = [self.row(Total="99.00")]
+        code, text, _ = self.run_diff_cli(new, [self.row()], ["--json"])
+        self.assertEqual(code, 1)
+        data = json.loads(text)
+        self.assertIn("total_mismatch",
+                      [f["code"] for f in data["findings"]])
+        self.assertEqual(data["diff"]["changed"], [
+            {"name": "#1",
+             "changes": {"total": {"old": "27.00", "new": "99.00"}}}])
+
+    def test_no_diff_no_diff_block(self):
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".csv", delete=False, newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=COLS)
+            writer.writeheader()
+            writer.writerow({c: BASE.get(c, "") for c in COLS})
+            path = fh.name
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = sod.main([path, "--as-of", "2026-12-12", "--json"])
+            data = json.loads(out.getvalue())
+            self.assertNotIn("diff", data)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = sod.main([path, "--as-of", "2026-12-12"])
+            self.assertNotIn("Diff against", out.getvalue())
+        finally:
+            os.unlink(path)
+
+    def test_csv_format_includes_diff_rows(self):
+        old = [self.row(**{"Financial Status": "pending", "Paid at": ""}),
+               self.row("#9")]
+        new = [self.row(), self.row("#2")]
+        code, text, _ = self.run_diff_cli(new, old, ["--format", "csv"])
+        self.assertIn("info,diff_added,0,#2", text)
+        self.assertIn("info,diff_removed,0,#9", text)
+        self.assertIn("info,diff_changed,0,#1,"
+                      "Financial Status pending -> paid", text)
+
+    def test_missing_diff_file_exit_two(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = sod.main([os.path.join(os.path.dirname(__file__),
+                                          "..", "samples", "clean.csv"),
+                             "--diff", "/nonexistent/old.csv"])
+        self.assertEqual(code, 2)
+        self.assertIn("/nonexistent/old.csv", err.getvalue())
+
+    def test_invalid_diff_file_exit_two(self):
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".csv", delete=False) as fh:
+            fh.write("a,b\n1,2\n")
+            path = fh.name
+        samples = os.path.join(os.path.dirname(__file__), "..", "samples")
+        try:
+            with redirect_stderr(io.StringIO()):
+                code = sod.main([os.path.join(samples, "clean.csv"),
+                                 "--diff", path])
+            self.assertEqual(code, 2)
+        finally:
+            os.unlink(path)
+
+    def test_sample_against_clean_lists_added_and_removed(self):
+        samples = os.path.join(os.path.dirname(__file__), "..", "samples")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = sod.main([os.path.join(samples, "sample.csv"),
+                             "--as-of", "2026-12-12",
+                             "--diff", os.path.join(samples, "clean.csv")])
+        text = out.getvalue()
+        self.assertEqual(code, 1)
+        for name in ("#1001", "#1002", "#1003", "#1004", "#1005",
+                     "#1006", "#1007"):
+            self.assertIn(name, text)
+        self.assertIn("Added (7):", text)
+        self.assertIn("Removed (2): #2001, #2002", text)
+        self.assertIn("Changed (0):", text)
+
+
 if __name__ == "__main__":
     unittest.main()

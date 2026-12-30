@@ -60,6 +60,13 @@ python3 shopify_order_doctor.py orders.csv --strict
 # Machine-readable findings for a fixing spreadsheet
 python3 shopify_order_doctor.py orders.csv --format csv --out findings.csv
 python3 shopify_order_doctor.py orders.csv --json
+
+# Compare this week's export against last week's, by order Name:
+# lists added and removed orders and reports Financial Status,
+# Fulfillment Status or Total changes with old and new values.
+# The normal audit of the new file still runs.
+python3 shopify_order_doctor.py orders.csv --diff last-week.csv
+python3 shopify_order_doctor.py orders.csv --diff last-week.csv --json
 ```
 
 | Flag | Default | Meaning |
@@ -67,6 +74,7 @@ python3 shopify_order_doctor.py orders.csv --json
 | `csv_file` | required | Shopify orders CSV path |
 | `--format text\|json\|csv` | `text` | Report format; csv is one finding per row |
 | `--json` | off | Shortcut for `--format json` |
+| `--diff OLD_CSV` | off | Compare against an older export by order Name; text and JSON gain an added / removed / changed section (JSON key `diff`), CSV gains `diff_added` / `diff_removed` / `diff_changed` rows. Diff results do not affect the exit code; a missing or invalid diff file exits 2 |
 | `--check` | off | CI gate: exit 1 when any error is found |
 | `--strict` | off | Exit 1 on warnings as well as errors |
 | `--fail-on error\|warning\|never` | `error` | Fail level; `--strict` and `--check` override it |
@@ -276,6 +284,14 @@ exit 1 under `--strict`.
 * Currency totals are grouped, never converted or
   summed across currencies. An invalid currency code
   still gets its own group so the money stays visible.
+* `--diff` compares orders by Name using the first
+  record when a name appears twice. Statuses compare
+  case-insensitively and Total compares as a parsed
+  amount, so `27.0` against `27.00` is unchanged. Only
+  Financial Status, Fulfillment Status and Total count
+  as changes; an unparseable Total compares as its raw
+  text. The old file is grouped with the same rules as
+  the new one, but its own findings are not reported.
 
 ## Development
 
@@ -283,11 +299,12 @@ exit 1 under `--strict`.
 python3 -m unittest discover -s tests -v
 ```
 
-88 tests, standard library only, covering money and
+107 tests, standard library only, covering money and
 date parsing, total and line-sum boundaries, status
 and date contradictions, age-limit boundaries, line
-grouping, duplicate detection, and the CLI exit
-codes, JSON, CSV and `--out` paths.
+grouping, duplicate detection, diff added / removed /
+changed / unchanged cases, and the CLI exit codes,
+JSON, CSV and `--out` paths.
 
 ## License
 
