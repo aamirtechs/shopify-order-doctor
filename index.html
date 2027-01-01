@@ -374,12 +374,15 @@ var FIELD_HEADERS = [
   ["shipping_city", ["shipping city"]],
   ["shipping_zip", ["shipping zip", "shipping postal code"]],
   ["shipping_country", ["shipping country"]],
-  ["line_qty", ["lineitem quantity"]],
-  ["line_name", ["lineitem name"]],
-  ["line_price", ["lineitem price"]],
-  ["line_sku", ["lineitem sku"]],
-  ["line_requires_shipping", ["lineitem requires shipping"]],
-  ["line_fulfillment", ["lineitem fulfillment status"]]
+  ["line_qty", ["lineitem quantity", "line: quantity"]],
+  ["line_name", ["lineitem name", "line: title"]],
+  ["line_price", ["lineitem price", "line: price"]],
+  ["line_sku", ["lineitem sku", "line: sku"]],
+  ["line_requires_shipping", ["lineitem requires shipping",
+    "line: requires shipping"]],
+  ["line_fulfillment", ["lineitem fulfillment status",
+    "line: fulfillment status"]],
+  ["line_type", ["line: type"]]
 ];
 var REQUIRED_FIELDS = ["name", "financial_status", "fulfillment_status",
   "total", "created_at"];
@@ -710,7 +713,10 @@ function auditOrders(rows, opts) {
       return;
     }
     if (pyStrip(get(r, "line_name")) || pyStrip(get(r, "line_qty"))) {
-      current.lines.push(r);
+      var lineType = pyStrip(get(r, "line_type")).toLowerCase();
+      if (lineType !== "shipping" && lineType !== "discount") {
+        current.lines.push(r);
+      }
     }
   });
 
