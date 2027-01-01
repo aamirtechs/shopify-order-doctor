@@ -22,6 +22,14 @@
   date, or with Fulfilled at before Created at
   (negative lag), are excluded and counted
   separately, never treated as zero.
+* Matrixify order export headers are accepted:
+  `Line: Type`, `Line: Title`, `Line: Quantity`,
+  `Line: Price`, `Line: SKU`, `Line: Requires
+  Shipping` and `Line: Fulfillment Status` map to the
+  line item columns.
+* Matrixify shipping and discount lines are skipped
+  by the line checks and the line sum; they are not
+  pickable products.
 
 ## 1.0.0 - 2026-12-12
 

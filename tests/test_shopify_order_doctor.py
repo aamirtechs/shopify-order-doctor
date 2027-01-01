@@ -43,12 +43,46 @@ OPTS = {"as_of": date(2026, 12, 12), "stale_days": 3,
         "pending_days": 7, "tolerance": 0.02, "verbose": True,
         "max_examples": 3}
 
+MCOLS = ["Name", "Email", "Financial Status", "Paid at",
+         "Fulfillment Status", "Fulfilled at", "Currency", "Subtotal",
+         "Shipping", "Taxes", "Total", "Discount Code", "Discount Amount",
+         "Shipping Method", "Created at", "Line: Type", "Line: Title",
+         "Line: Quantity", "Line: Price", "Line: SKU",
+         "Line: Requires Shipping", "Line: Fulfillment Status",
+         "Shipping Name", "Shipping Address1", "Shipping City",
+         "Shipping Zip", "Shipping Country"]
 
-def codes_for(rows, opts=None):
+MBASE = {
+    "Name": "#M1", "Email": "a@example.com", "Financial Status": "paid",
+    "Paid at": "2026-12-11 10:05:00 +0000",
+    "Fulfillment Status": "fulfilled",
+    "Fulfilled at": "2026-12-11 15:00:00 +0000", "Currency": "USD",
+    "Subtotal": "20.00", "Shipping": "5.00", "Taxes": "0.00",
+    "Total": "23.00", "Discount Code": "SAVE", "Discount Amount": "2.00",
+    "Shipping Method": "Standard",
+    "Created at": "2026-12-11 10:00:00 +0000",
+    "Line: Type": "Product", "Line: Title": "Mug",
+    "Line: Quantity": "2", "Line: Price": "10.00",
+    "Line: SKU": "MUG-1", "Line: Requires Shipping": "true",
+    "Line: Fulfillment Status": "fulfilled",
+    "Shipping Name": "Jane", "Shipping Address1": "1 Main St",
+    "Shipping City": "Austin", "Shipping Zip": "78701",
+    "Shipping Country": "US",
+}
+
+MSHIP = {"Line: Type": "Shipping", "Line: Title": "Shipping",
+         "Line: Quantity": "1", "Line: Price": "5.00"}
+
+MDISCOUNT = {"Line: Type": "Discount", "Line: Title": "Discount (SAVE)",
+             "Line: Quantity": "1", "Line: Price": "-2.00"}
+
+
+def codes_for(rows, opts=None, cols=None):
+    cols = cols or COLS
     records = []
     for i, row in enumerate(rows, start=2):
         rec = {"_row": i}
-        for col in COLS:
+        for col in cols:
             key = None
             for field, spellings in sod.FIELD_HEADERS.items():
                 if col.lower() in spellings:
@@ -57,7 +91,7 @@ def codes_for(rows, opts=None):
             if key:
                 rec[key] = row.get(col, "")
         records.append(rec)
-    orders, findings = sod.audit(records, COLS, opts or OPTS)
+    orders, findings = sod.audit(records, cols, opts or OPTS)
     return [f.code for f in findings], findings, orders
 
 
@@ -433,6 +467,51 @@ class TestLinesAndGrouping(unittest.TestCase):
 
     def test_test_order_tag(self):
         self.assertIn("test_order", one(Tags="test, wholesale"))
+
+
+class TestMatrixify(unittest.TestCase):
+    def write_csv(self, rows):
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".csv", delete=False, newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=MCOLS)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow({c: row.get(c, "") for c in MCOLS})
+            return fh.name
+
+    def test_fixture_audits_without_missing_columns(self):
+        path = self.write_csv([MBASE, MSHIP, MDISCOUNT])
+        out = io.StringIO()
+        err = io.StringIO()
+        try:
+            with redirect_stdout(out), redirect_stderr(err):
+                code = sod.main([path, "--as-of", "2026-12-12", "--json"])
+        finally:
+            os.unlink(path)
+        self.assertEqual(code, 0)
+        self.assertEqual(err.getvalue(), "")
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["summary"]["line_items"], 1)
+        self.assertEqual(data["findings"], [])
+
+    def test_shipping_line_not_summed(self):
+        codes = codes_for([MBASE, MSHIP], cols=MCOLS)[0]
+        self.assertNotIn("line_sum_mismatch", codes)
+
+    def test_discount_line_not_summed(self):
+        codes = codes_for([MBASE, MDISCOUNT], cols=MCOLS)[0]
+        self.assertNotIn("line_sum_mismatch", codes)
+        self.assertNotIn("negative_line_price", codes)
+
+    def test_non_product_lines_not_pickable(self):
+        codes, _, orders = codes_for([MBASE, MSHIP, MDISCOUNT], cols=MCOLS)
+        self.assertNotIn("missing_line_sku", codes)
+        self.assertEqual(len(orders[0]["lines"]), 1)
+
+    def test_product_line_still_checked(self):
+        row = dict(MBASE, **{"Line: Price": "9.00"})
+        codes = codes_for([row], cols=MCOLS)[0]
+        self.assertIn("line_sum_mismatch", codes)
 
 
 class TestCli(unittest.TestCase):
